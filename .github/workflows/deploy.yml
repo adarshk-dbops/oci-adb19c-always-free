@@ -1,0 +1,84 @@
+name: Deploy Always Free 19c
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Plan only or provision the database
+        type: choice
+        required: true
+        default: plan
+        options: [plan, apply]
+
+permissions:
+  contents: read
+
+# Match this group in every workflow that touches this database state.
+concurrency:
+  group: oci-adb19c-free-state
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Plan and optionally apply
+    needs: validate
+    if: github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_INPUT: 'false'
+      TF_VAR_region: ${{ vars.OCI_REGION }}
+      TF_VAR_db_name: ${{ vars.ADB_DB_NAME || 'ADB19CFREE' }}
+      TF_VAR_display_name: ${{ vars.ADB_DISPLAY_NAME || 'adb19c-always-free' }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      TF_STATE_NAMESPACE: ${{ vars.TF_STATE_NAMESPACE }}
+    steps:
+      - name: Checkout trusted main revision
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - name: Prepare credentials and private backend configuration
+        env:
+          TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+          TF_VAR_compartment_ocid: ${{ secrets.OCI_COMPARTMENT_OCID }}
+          TF_VAR_admin_password: ${{ secrets.ADB_ADMIN_PASSWORD }}
+          TF_VAR_allowed_cidrs: ${{ secrets.ADB_ALLOWED_CIDRS }}
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_API_PRIVATE_KEY: ${{ secrets.OCI_API_PRIVATE_KEY }}
+        run: node scripts/prepare-oci.mjs
+      - name: Initialize locked remote state
+        run: terraform -chdir=environments/free init -input=false -lockfile=readonly -backend-config="$RUNNER_TEMP/backend.tfbackend"
+      - name: Create plan
+        env:
+          TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+          TF_VAR_compartment_ocid: ${{ secrets.OCI_COMPARTMENT_OCID }}
+          TF_VAR_admin_password: ${{ secrets.ADB_ADMIN_PASSWORD }}
+          TF_VAR_allowed_cidrs: ${{ secrets.ADB_ALLOWED_CIDRS }}
+        run: terraform -chdir=environments/free plan -input=false -lock-timeout=5m -no-color -out="$RUNNER_TEMP/adb.tfplan"
+      - name: Enforce Always Free and deletion policies
+        run: terraform -chdir=environments/free show -json "$RUNNER_TEMP/adb.tfplan" | node scripts/check-plan.mjs
+      - name: Apply this exact plan
+        if: github.event_name == 'push' || inputs.mode == 'apply'
+        run: terraform -chdir=environments/free apply -input=false -lock-timeout=5m -no-color "$RUNNER_TEMP/adb.tfplan"
+      - name: Remove credentials and local plan
+        if: always()
+        run: |
+          rm -f "$HOME/.oci/config" "$RUNNER_TEMP/oci-api-key.pem" "$RUNNER_TEMP/backend.tfbackend" "$RUNNER_TEMP/adb.tfplan"
+
+# State and binary/JSON plans contain secrets. Never upload them as artifacts.

@@ -1,0 +1,41 @@
+name: Terraform CI
+
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Terraform and policies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - name: Check formatting
+        run: terraform fmt -check -recursive
+      - name: Validate database and state configurations
+        shell: bash
+        run: |
+          set -euo pipefail
+          for root in environments/free bootstrap; do
+            terraform -chdir="$root" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$root" validate -no-color
+          done
+      - name: Test module with a mocked provider (no OCI credentials)
+        run: terraform -chdir=environments/free test -no-color
+      - name: Test deployment policy
+        run: node --test scripts/check-plan.test.mjs
+
+# Fork PRs never receive OCI credentials. Do not switch to pull_request_target.

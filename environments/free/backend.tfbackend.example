@@ -1,0 +1,5 @@
+bucket    = "REPLACE-private-state-bucket"
+namespace = "REPLACE-object-storage-namespace"
+key       = "adb19c/free/terraform.tfstate"
+region    = "ap-mumbai-1"
+# Authentication is read from OCI_* environment variables or ~/.oci/config.

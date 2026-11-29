@@ -1,0 +1,4 @@
+region           = "ap-mumbai-1"
+compartment_ocid = "ocid1.compartment.oc1..REPLACE"
+namespace        = "REPLACE"
+bucket_name      = "adb19c-terraform-state-REPLACE"
